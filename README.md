@@ -1,10 +1,12 @@
-# Silverpine Skills 0.3.0
+# Silverpine Skills 0.3.1
 
 Open **Inventory → Mods → Player Skills**, pick a path, and select a node to inspect its effect and prerequisites. **Learn** spends one point in that path. Every learned perk stays active alongside the others.
 
 Each path earns one point at levels **2, 4, 5, 7 and 10**. The two starting perks open at level 2 and their effects improve at levels 5 and 10. Each starting perk leads to a level-5 follow-up. Learning both follow-ups opens the level-10 mastery. You can earn all five nodes. Select a learned node and choose **Refund** to recover its point. Refund any dependent perks first.
 
 Level 2 takes 25 total XP and level 10 takes 1,125. When loading a 0.1.0 save, each path keeps its XP and learned starting perk. Any other points earned by that level are available to spend.
+
+Version 0.3.1 restores compatibility with Salt Extra Debug, updates only the affected menu controls, and awards Social XP once per answered line. If Skills rejects invalid progression during migration or restore, the menu pauses XP and directs you to **Mods → Framework Status**. Modding Tools keeps the original payload. Loading a valid save or starting a new game resumes progression.
 
 | Path | How to train | Branches and mastery |
 | --- | --- | --- |
@@ -44,4 +46,4 @@ Custom Crafting Recipes registers levels for available paths. Recipe packs can u
 
 Build with `dotnet build SilverpineSkills.csproj -c Release -m:1` from this project in the Silverpine development tree. The sibling gameplay projects supply compile-time API definitions. Only deploy `SilverpineSkills.dll` from this project's build output.
 
-For regression checks, build `Tests/Checks.csproj` in Release and run `python Tests/run_checks.py`. Add `--installed` to exercise the installed plugin binaries. The runner uses a separate game copy and test profile for the base game, each optional mod alone, all four together, and an inventory and party travel check in the game scene.
+For regression checks, build `Tests/Checks.csproj` in Release and run `python Tests/run_checks.py`. Add `--installed` to exercise the installed plugin binaries. The runner uses a separate game copy and test profile for the base game, each optional mod alone, all four together and a game scene. When Salt Extra Debug is installed, a second scene checks timed work and Free Build. Set `SKILLS_BENCHMARK=1` to measure menu clicks and background XP updates in the scene.

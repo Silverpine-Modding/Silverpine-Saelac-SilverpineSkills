@@ -3,6 +3,7 @@
     <TargetFramework>netstandard2.1</TargetFramework>
     <LangVersion>latest</LangVersion>
     <AssemblyName>SilverpineSkills.Checks</AssemblyName>
+    <DisableTransitiveProjectReferences>true</DisableTransitiveProjectReferences>
     <NuGetAudit>false</NuGetAudit>
     <Managed>../../../Silverpine_Data/Managed</Managed>
     <Core>../../../BepInEx/core</Core>

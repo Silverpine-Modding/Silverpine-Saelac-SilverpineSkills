@@ -85,7 +85,11 @@ internal static class IntegrationChecks
         var herb = new Item();
         var quality = new ItemComponent_Ore();
         herb.AddItemComponent(quality);
-        AccessTools.Method(typeof(GrowableApi), "PrepareOutput").Invoke(null, new object[] { info, bag, herb });
+        // Growables 1.9.1 adds an optional output buffer to this internal delivery step.
+        var prepare = AccessTools.Method(typeof(GrowableApi), "PrepareOutput");
+        var args = new object[] { info, bag, herb };
+        Array.Resize(ref args, prepare.GetParameters().Length);
+        prepare.Invoke(null, args);
         Check(quality.Quality > Quality.Normal, "Herbalist raises native herb quality");
         player.energy.Value = 10;
         harvest.Invoke(null, new object[] { info, bag, new List<Item> { herb, new Item() }, empty });

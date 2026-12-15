@@ -5,7 +5,7 @@ namespace SilverpineSkills;
 
 internal static class GardeningSkills
 {
-    private static bool IsPlayer(GameObject actor) => SkillsApi.Current(Player.Instance) && actor == Player.Instance.gameObject;
+    private static bool IsPlayer(GameObject actor) => Player.Instance && actor == Player.Instance.gameObject;
 
     internal static void Install()
     {
@@ -20,13 +20,13 @@ internal static class GardeningSkills
         };
         GrowableApi.PreparingHarvestItem += (_, args) => {
             if (args.Count <= 0 || !IsPlayer(args.Actor)) return;
-            int Rank(string id) => SkillsApi.GetPerkRank(Player.Instance, tree.Id, id);
-            int yieldChance = 10 * Rank("abundance") + (args.Plant.IsPerennial ? 20 * Rank("fruit-set") : 0);
+            var progress = SkillsApi.Progress(Player.Instance, tree);
+            int yieldChance = 10 * progress.Rank("abundance") + (args.Plant.IsPerennial ? 20 * progress.Rank("fruit-set") : 0);
             if (yieldChance > 0 && args.Count < GrowableApi.MaximumOutputCopies && Random.value < .01f * yieldChance) args.Count++;
             if (!args.SupportsQuality) return;
-            if (args.Plant.Kind == GrowableKind.NativeHerb && args.Quality < Quality.Legendary && Rank("herbalist") > 0)
+            if (args.Plant.Kind == GrowableKind.NativeHerb && args.Quality < Quality.Legendary && progress.Rank("herbalist") > 0)
                 args.Quality++;
-            int quality = Rank("selective");
+            int quality = progress.Rank("selective");
             if (quality > 0 && args.Quality < Quality.Legendary && Random.value < .2f * quality)
                 args.Quality++;
         };

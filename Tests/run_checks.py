@@ -48,10 +48,15 @@ def run():
         skills = ROOT / "BepInEx/plugins/SilverpineSkills" if installed else PROJECT / "bin/Release/netstandard2.1"
         shutil.copy2(skills / "SilverpineSkills.dll", plugins)
         shutil.copy2(PROJECT / "Tests/bin/Release/netstandard2.1/SilverpineSkills.Checks.dll", plugins)
-        for mode in ("native", *sources, "all", "scene"):
+        for mode in ("native", *sources, "all", "scene", "salt"):
             if requested and mode not in requested:
                 continue
-            enabled = [name for name in sources if mode in ("all", "scene", name)]
+            if mode == "salt":
+                salt = ROOT / "BepInEx/plugins/SaltExtraDebug.dll"
+                if not salt.exists() and not requested:
+                    continue
+                shutil.copy2(salt, plugins)
+            enabled = [name for name in sources if mode in ("all", "scene", "salt", name)]
             for name, dll in sources.items():
                 if name in enabled:
                     shutil.copy2(dll, plugins)
@@ -66,9 +71,11 @@ def run():
             report = game / "skills-results"
             report.unlink(missing_ok=True)
             cmd = [str(game / "Silverpine.exe"), "-batchmode", "-nographics", "-logfile", str(game / "unity.log")]
-            if mode == "scene":
+            if mode in ("scene", "salt"):
                 cmd.remove("-nographics")
                 cmd.extend(["-skills-scene", "-screen-width", "1280", "-screen-height", "720", "-screen-fullscreen", "0"])
+                if mode == "salt":
+                    cmd.append("-skills-salt")
             with subprocess.Popen(cmd, cwd=game, creationflags=subprocess.CREATE_NO_WINDOW) as process:
                 deadline = time.monotonic() + 60
                 try:
@@ -84,8 +91,11 @@ def run():
             if not lines or lines[-1] != "PASS":
                 unity = game / "unity.log"
                 detail = unity.read_text(encoding="utf-8-sig", errors="replace") if unity.exists() else ""
-                raise RuntimeError(mode + "\n" + "\n".join(lines) + "\n" + output[-3000:] + "\n" + detail[-3000:])
-            print(f"{mode}: {len(lines)-1} checks passed", flush=True)
+                raise RuntimeError(mode + "\n" + output[-3000:] + "\n" + detail[-1800:] + "\n" + "\n".join(lines[-16:]))
+            benchmarks = [line for line in lines if line.startswith("BENCH ")]
+            for line in benchmarks:
+                print(line, flush=True)
+            print(f"{mode}: {len(lines)-1-len(benchmarks)} checks passed", flush=True)
 
 
 if __name__ == "__main__":

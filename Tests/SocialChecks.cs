@@ -16,15 +16,18 @@ internal static class SocialChecks
         response = successCallback;
         return false;
     }
+    private static bool SkipCloseAnimation() => false;
 
     internal static void Replies(Player player)
     {
         var solo = AccessTools.Method(typeof(NeuralNPC), "GenerateDialog");
         var group = AccessTools.Method(typeof(NeuralNPC), "GenerateMultiDialog");
+        var close = AccessTools.Method(typeof(DialogBox), nameof(DialogBox.CloseBox));
         var capture = new HarmonyMethod(typeof(SocialChecks), nameof(CaptureGenerator)) { after = new[] { Plugin.Id } };
         var harness = new Harmony("silverpine.skills.checks");
         harness.Patch(solo, prefix: capture);
         harness.Patch(group, prefix: capture);
+        harness.Patch(close, prefix: new HarmonyMethod(typeof(SocialChecks), nameof(SkipCloseAnimation)));
         var oldBox = DialogBox.Instance;
         var oldGroup = NeuralNPC.multiDialogParticipants;
         var box = DialogBox.Instance = Inactive("Training dialog").AddComponent<DialogBox>();
@@ -51,8 +54,17 @@ internal static class SocialChecks
             Check(Xp() == 0 && nativeCallbacks == 4, "greeting, trade, group continuation and blank input preserve callbacks without XP");
             Request(SpeakerType.Player, "How are you?");
             Check(Xp() == 0, "unanswered dialogue grants no Social XP");
-            response(); response();
-            Check(Xp() == 10 && nativeCallbacks == 6, "one-on-one reply awards XP once and keeps the game's callback");
+            var firstAttempt = response;
+            solo.Invoke(speaker, new object[] { null, (Action)(() => nativeCallbacks++) });
+            response(); firstAttempt(); response();
+            Check(Xp() == 10 && nativeCallbacks == 7, "duplicate replies to one line award XP once and keep the game's callbacks");
+            solo.Invoke(speaker, new object[] { null, (Action)(() => nativeCallbacks++) });
+            response();
+            Check(Xp() == 10 && nativeCallbacks == 8, "regenerating a previously answered line preserves the original award");
+            Request(SpeakerType.Player, "I must go.");
+            box.CloseBox();
+            response();
+            Check(Xp() == 10, "a late answer after closing the conversation gives no XP");
             Request(SpeakerType.Player, "Anyone seen the mayor?", true); response();
             Check(Xp() == 25 && SkillsApi.LearnPerk(player, Id, "good-company"), "group reply pays once and unlocks a Social perk");
             player.sanity = new Player.PlayerResource(10, 100, Color.magenta, true, "sanity");
@@ -78,6 +90,7 @@ internal static class SocialChecks
             DialogBox.Instance = oldBox; NeuralNPC.multiDialogParticipants = oldGroup;
             harness.Unpatch(solo, HarmonyPatchType.Prefix, harness.Id);
             harness.Unpatch(group, HarmonyPatchType.Prefix, harness.Id);
+            harness.Unpatch(close, HarmonyPatchType.Prefix, harness.Id);
         }
     }
 

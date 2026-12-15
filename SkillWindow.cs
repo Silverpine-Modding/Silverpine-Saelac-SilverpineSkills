@@ -17,12 +17,14 @@ internal sealed class SkillWindow : ModToolBehaviour
     private const int NodeWidth = 364, NodeHeight = 78;
     private SkillTree selected = SkillTree.Mining;
     private int inspected, epoch;
+    private Player player;
     private Button template, action;
     private readonly Dictionary<SkillTree, TextMeshProUGUI> paths = new();
     private readonly Button[] nodes = new Button[Slots.Length];
+    private readonly TextMeshProUGUI[] nodeLabels = new TextMeshProUGUI[Slots.Length];
     private readonly Image[] markers = new Image[Slots.Length];
     private readonly List<(Image line, int parent)> links = new();
-    private TextMeshProUGUI heading, training, progress, points, detailTitle, effect, requirements;
+    private TextMeshProUGUI heading, training, progress, points, detailTitle, effect, requirements, actionLabel;
     private Image meter;
 
     internal static void Open(InventoryUI inventory, ModToolSession session)
@@ -37,6 +39,7 @@ internal sealed class SkillWindow : ModToolBehaviour
     private void Build(InventoryUI inventory)
     {
         epoch = SkillsApi.Epoch;
+        player = Player.Instance;
         template = ModUi.GetInventoryButtonTemplate(inventory);
         var background = GetComponent<Image>();
         background.sprite = null;
@@ -45,15 +48,17 @@ internal sealed class SkillWindow : ModToolBehaviour
         Label("Player Skills", 32, 24, 300, 53, 36);
         Box("Divider", 25, 89, 288, 2, Line);
         int y = 107;
-        var visible = SkillTree.All.Where(tree => Plugin.Available(tree) || SkillsApi.GetExperience(Player.Instance, tree.Id) > 0).ToArray();
+        var visible = SkillTree.All.Where(tree => Plugin.Available(tree) || SkillsApi.GetExperience(player, tree.Id) > 0).ToArray();
         int rowStep = Math.Min(51, (850 - y - 18) / visible.Length);
         foreach (var tree in visible)
         {
-            var row = ButtonAt(tree.Name, 20, y, 299, rowStep - 5, () => { selected = tree; inspected = 0; Refresh(); });
+            var row = ButtonAt(tree.Name, 20, y, 299, rowStep - 5, () => SelectPath(tree));
             var text = TextOf(row);
             text.alignment = TextAlignmentOptions.MidlineLeft;
+            text.color = Color.white;
             text.margin = new Vector4(14, 0, 4, 0);
             paths.Add(tree, text);
+            UpdatePathLabel(tree);
             y += rowStep;
         }
         heading = Label("", 386, 22, 775, 60, 38);
@@ -72,7 +77,8 @@ internal sealed class SkillWindow : ModToolBehaviour
         {
             foreach (string parentId in selected.Perks[i].Prerequisites)
             {
-                int parent = Array.FindIndex(selected.Perks.ToArray(), perk => perk.Id == parentId);
+                int parent = 0;
+                while (selected.Perks[parent].Id != parentId) parent++;
                 var from = Slots[parent] + new Vector2(NodeWidth / 2, NodeHeight);
                 var to = Slots[i] + new Vector2(NodeWidth / 2, 0);
                 if (i == 4) to.x += parent == 2 ? -105 : 105;
@@ -86,75 +92,117 @@ internal sealed class SkillWindow : ModToolBehaviour
         {
             int slot = i;
             var pos = Slots[i];
-            nodes[i] = ButtonAt("Perk", pos.x, pos.y, NodeWidth, NodeHeight, () => { inspected = slot; Refresh(); });
-            nodes[i].GetComponentInChildren<TextMeshProUGUI>().enableWordWrapping = false;
+            nodes[i] = ButtonAt("Perk", pos.x, pos.y, NodeWidth, NodeHeight, () => Inspect(slot));
+            nodeLabels[i] = TextOf(nodes[i]);
+            nodeLabels[i].enableWordWrapping = false;
             markers[i] = Box("Selected perk", pos.x, pos.y, 5, NodeHeight, Gold);
+            markers[i].enabled = false;
         }
         Box("Perk details", 375, 590, 985, 236, Panel);
         detailTitle = Label("", 399, 603, 920, 47, 30);
         effect = Label("", 399, 655, 927, 70, 23);
         requirements = Label("", 399, 738, 643, 72, 20); requirements.color = Muted;
         action = ButtonAt("Perk action", 1058, 748, 272, 52, Apply);
+        actionLabel = TextOf(action);
         SkillsApi.SkillChanged += Changed;
-        Refresh();
+        SelectPath(selected);
     }
+
+    private bool Active => FrameworkSession is { IsClosed: false } && epoch == SkillsApi.Epoch && SkillsApi.Current(player);
 
     private void Apply()
     {
+        if (!Active || !action.interactable) return;
         string id = selected.Perks[inspected].Id;
-        if (SkillsApi.GetPerkRank(Player.Instance, selected.Id, id) > 0) SkillsApi.RefundPerk(Player.Instance, selected.Id, id);
-        else SkillsApi.LearnPerk(Player.Instance, selected.Id, id);
+        if (SkillsApi.GetPerkRank(player, selected.Id, id) > 0) SkillsApi.RefundPerk(player, selected.Id, id);
+        else SkillsApi.LearnPerk(player, selected.Id, id);
     }
 
-    private void Changed(Player player, string id, bool benefitsChanged) => Refresh();
-
-    private void Refresh()
+    private void UpdatePathLabel(SkillTree tree)
     {
-        var player = Player.Instance;
-        foreach (var pair in paths)
-        {
-            pair.Value.text = $"{pair.Key.Name}   <size=80%>Lv. {SkillsApi.GetLevel(player, pair.Key.Id)}</size>";
-            pair.Value.color = pair.Key == selected ? Gold : Color.white;
-        }
-        int level = SkillsApi.GetLevel(player, selected.Id), xp = SkillsApi.GetExperience(player, selected.Id);
+        paths[tree].text = $"{tree.Name}   <size=80%>Lv. {SkillsApi.GetLevel(player, tree.Id)}</size>";
+    }
+
+    private void SelectPath(SkillTree tree)
+    {
+        paths[selected].color = Color.white;
+        markers[inspected].enabled = false;
+        selected = tree;
+        inspected = 0;
+        paths[tree].color = Gold;
+        training.text = SkillsApi.RestoreFailed ? "Skills could not load. XP is paused. Check Mods → Framework Status." :
+            Plugin.Available(tree) ? tree.Training : "Progress saved. Enable the associated mod to use this tree.";
+        Refresh(SkillsApi.Progress(player, selected));
+    }
+
+    private void Changed(Player actor, string id, bool benefitsChanged)
+    {
+        if (actor != player || epoch != SkillsApi.Epoch || FrameworkSession == null) return;
+        var tree = SkillTree.ById[id];
+        if (benefitsChanged && paths.ContainsKey(tree)) UpdatePathLabel(tree);
+        if (tree != selected) return;
+        var state = SkillsApi.Progress(player, selected);
+        if (benefitsChanged) Refresh(state);
+        else RefreshMeter(state);
+    }
+
+    private void RefreshMeter(SkillProgress state)
+    {
+        int level = state.Level, xp = state.Xp;
         int start = SkillsApi.Threshold(level), next = SkillsApi.Threshold(level + 1);
         bool mastered = level == SkillsApi.MaxLevel;
-        int budget = SkillsApi.GetAvailablePoints(player, selected.Id);
-        heading.text = $"{selected.Name}    <size=65%>Level {level}</size>";
         progress.text = mastered ? "Maximum level" : $"{xp - start} / {next - start} XP to level {level + 1}";
-        points.text = $"{budget} perk point{(budget == 1 ? "" : "s")}" + (mastered ? "" : $"   ·   Next at level {SkillsApi.NextPointLevel(level)}");
         meter.rectTransform.sizeDelta = new Vector2(mastered ? 964 : 964f * (xp - start) / (next - start), 5);
-        bool available = Plugin.Available(selected);
-        training.text = available ? selected.Training : "Progress saved. Enable the associated mod to use this tree.";
-        var learned = SkillsApi.GetLearnedPerks(player, selected.Id);
-        foreach (var (line, parent) in links) line.color = learned.Contains(selected.Perks[parent].Id) ? Sage : Line;
+    }
+
+    private void Refresh(SkillProgress state)
+    {
+        RefreshMeter(state);
+        int level = state.Level, budget = state.Points;
+        heading.text = $"{selected.Name}    <size=65%>Level {level}</size>";
+        points.text = $"{budget} perk point{(budget == 1 ? "" : "s")}" +
+            (level == SkillsApi.MaxLevel ? "" : $"   ·   Next at level {SkillsApi.NextPointLevel(level)}");
+        bool available = !SkillsApi.RestoreFailed && Plugin.Available(selected);
+        foreach (var (line, parent) in links) line.color = state.Owns(selected.Perks[parent].Id) ? Sage : Line;
         for (int i = 0; i < nodes.Length; i++)
         {
             var perk = selected.Perks[i];
-            int rank = SkillsApi.GetPerkRank(player, selected.Id, perk.Id);
-            bool eligible = available && level >= perk.RequiredLevel && perk.Prerequisites.All(learned.Contains) && budget > 0;
+            int rank = state.Rank(perk.Id);
+            bool prerequisites = state.HasParents(perk);
+            bool eligible = available && level >= perk.RequiredLevel && prerequisites && budget > 0;
             string status = rank > 0 ? (perk.Prerequisites.Count == 0 ? $"Learned · Rank {rank}" : "Learned") :
-                level < perk.RequiredLevel ? $"Level {perk.RequiredLevel}" : !perk.Prerequisites.All(learned.Contains) ? "Prerequisite needed" :
+                level < perk.RequiredLevel ? $"Level {perk.RequiredLevel}" : !prerequisites ? "Prerequisite needed" :
                 eligible ? "Available" : budget == 0 ? "Point needed" : "Unavailable";
             var button = nodes[i];
             button.name = perk.Id;
-            var text = TextOf(button);
+            var text = nodeLabels[i];
             text.text = $"{perk.Name}\n<size=77%>{status}</size>";
             text.color = rank > 0 ? Sage : eligible ? Gold : Muted;
             ((Image)button.targetGraphic).color = rank > 0 ? new Color(.18f, .32f, .25f) : Panel;
-            markers[i].enabled = inspected == i;
         }
+        RefreshDetails(state);
+    }
+
+    private void Inspect(int slot)
+    {
+        if (slot == inspected) return;
+        markers[inspected].enabled = false;
+        inspected = slot;
+        RefreshDetails(SkillsApi.Progress(player, selected));
+    }
+
+    private void RefreshDetails(SkillProgress state)
+    {
+        markers[inspected].enabled = true;
         var focus = selected.Perks[inspected];
-        bool owned = learned.Contains(focus.Id);
-        var dependent = selected.Perks.FirstOrDefault(p => learned.Contains(p.Id) && p.Prerequisites.Contains(focus.Id));
+        bool owned = state.Owns(focus.Id);
+        var dependent = owned ? state.Dependent(focus.Id) : null;
         detailTitle.text = focus.Name;
         effect.text = focus.Effect;
-        string parents = string.Join(" + ", focus.Prerequisites.Select(id => selected.ByPerkId[id].Name));
-        requirements.text = owned && dependent != null ? "Refund " + dependent.Name + " first." :
-            $"Level {focus.RequiredLevel}" + (parents.Length == 0 ? "" : $"   ·   Requires {parents}");
-        TextOf(action).text = owned ? "Refund 1 point" : "Learn · 1 point";
-        action.interactable = available && (owned ? dependent == null :
-            budget > 0 && level >= focus.RequiredLevel && focus.Prerequisites.All(learned.Contains));
+        requirements.text = dependent != null ? "Refund " + dependent.Name + " first." : selected.Requirements[inspected];
+        actionLabel.text = owned ? "Refund 1 point" : "Learn · 1 point";
+        action.interactable = !SkillsApi.RestoreFailed && Plugin.Available(selected) && (owned ? dependent == null :
+            state.Points > 0 && state.Level >= focus.RequiredLevel && state.HasParents(focus));
     }
 
     private static TextMeshProUGUI TextOf(Button button) => button.GetComponentInChildren<TextMeshProUGUI>(true);
@@ -205,11 +253,11 @@ internal sealed class SkillWindow : ModToolBehaviour
 
     private void Update()
     {
-        if (epoch != SkillsApi.Epoch || !SkillsApi.Current(Player.Instance)) FrameworkSession?.Close();
+        if (!Active) FrameworkSession?.Close();
     }
-    protected override void OnDestroy()
+    protected override void OnDisable()
     {
         SkillsApi.SkillChanged -= Changed;
-        base.OnDestroy();
+        base.OnDisable();
     }
 }

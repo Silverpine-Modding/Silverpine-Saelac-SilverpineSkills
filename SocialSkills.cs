@@ -11,6 +11,11 @@ internal static class SocialSkills
     private static readonly AccessTools.FieldRef<DialogBox, bool> SubmittedInput =
         AccessTools.FieldRefAccess<DialogBox, bool>("playerInputAnything");
     internal const int FriendLevel = 15;
+    private static NeuralNPC.DialogElement currentLine;
+    private static bool credited;
+
+    [HarmonyPostfix, HarmonyPatch(typeof(DialogBox), nameof(DialogBox.CloseBox))]
+    private static void Closed() => currentLine = null;
 
     [HarmonyPrefix, HarmonyPatch(typeof(NeuralNPC), "GenerateDialog")]
     private static void Solo(NeuralNPC __instance, ref Action successCallback) =>
@@ -25,23 +30,31 @@ internal static class SocialSkills
         var player = Player.Instance;
         if (!SkillsApi.Current(player) || !speaker || !DialogBox.Instance || !SubmittedInput(DialogBox.Instance)) return;
         var history = speaker.dialogElements;
-        if (history.Count == 0) return;
+        if (history == null || history.Count == 0) return;
         var line = history[history.Count - 1];
-        if (line.speakerType != SpeakerType.Player || string.IsNullOrWhiteSpace(line.contents)) return;
+        if (line == null || line.speakerType != SpeakerType.Player || string.IsNullOrWhiteSpace(line.contents)) return;
 
+        // Multiple attempts at generating a reply share one player line. Only
+        // the first successful answer to the still-pending line can claim it.
+        if (currentLine != line)
+        {
+            currentLine = line;
+            credited = false;
+        }
+        if (credited) return;
         int epoch = SkillsApi.Epoch;
-        bool credited = false;
         successCallback += () => {
-            if (credited || !speaker || epoch != SkillsApi.Epoch || !SkillsApi.Current(player)) return;
+            if (credited || currentLine != line || !speaker || epoch != SkillsApi.Epoch) return;
+            var progress = SkillsApi.Progress(player, SkillTree.Social);
+            if (progress.Level == 0) return;
             credited = true;
-            var id = SkillTree.Social.Id;
-            int sanity = SkillsApi.GetPerkRank(player, id, "good-company");
+            int sanity = progress.Rank("good-company");
             if (speaker.relationshipLevel >= FriendLevel)
-                sanity += 2 * SkillsApi.GetPerkRank(player, id, "heart-to-heart");
+                sanity += 2 * progress.Rank("heart-to-heart");
             if (sanity > 0) player.sanity.ChangeQuiet(sanity);
-            if (SkillsApi.GetPerkRank(player, id, "life-of-the-party") > 0)
+            if (progress.Rank("life-of-the-party") > 0)
                 player.energy.ChangeQuiet(group ? 5 : 2);
-            SkillsApi.AwardExperience(player, id, group ? 15 : 10);
+            SkillsApi.AwardExperience(player, SkillTree.Social.Id, group ? 15 : 10);
         };
     }
 }
@@ -49,30 +62,48 @@ internal static class SocialSkills
 [HarmonyPatch(typeof(NPCFunction_IncreaseRelationship), nameof(NPCFunction_IncreaseRelationship.Invoke))]
 internal static class SocialReaction
 {
-    private static void Prefix(NPCFunction_IncreaseRelationship __instance, out (Player player, int epoch, int before, int bonus) __state)
+    private readonly struct Reaction
     {
-        var player = Player.Instance;
-        int bonus = SkillsApi.GetPerkRank(player, SkillTree.Social.Id, "rapport");
-        int before = __instance.owner.relationshipLevel;
-        if (bonus > 0 && before < SocialSkills.FriendLevel)
-            bonus += SkillsApi.GetPerkRank(player, SkillTree.Social.Id, "first-impressions");
-        __state = (player, SkillsApi.Epoch, before, bonus);
+        private readonly Player player;
+        private readonly NeuralNPC npc;
+        private readonly int epoch, before;
+        internal readonly int Bonus;
+
+        internal Reaction(NeuralNPC owner)
+        {
+            player = Player.Instance;
+            npc = owner;
+            epoch = SkillsApi.Epoch;
+            before = npc.relationshipLevel;
+            var progress = SkillsApi.Progress(player, SkillTree.Social);
+            Bonus = progress.Rank("rapport");
+            if (before < SocialSkills.FriendLevel) Bonus += progress.Rank("first-impressions");
+        }
+
+        internal void Apply()
+        {
+            if (!npc || epoch != SkillsApi.Epoch || !SkillsApi.Current(player) || npc.relationshipLevel <= before) return;
+            int cap = npc.GetRelationshipLevelCap();
+            if (npc.relationshipLevel >= cap) return;
+            npc.relationshipLevel = Math.Min(npc.relationshipLevel + Bonus, cap);
+            if (RelationshipBar.Instance && NeuralNPC.currentActiveDialogNeuralNPC == npc)
+                RelationshipBar.Instance.SetValue(npc.relationshipLevel, cap);
+        }
     }
 
-    private static void Postfix(NPCFunction_IncreaseRelationship __instance, (Player player, int epoch, int before, int bonus) __state, ref Task __result)
+    private static void Prefix(NPCFunction_IncreaseRelationship __instance, out Reaction __state) =>
+        __state = __instance.owner ? new Reaction(__instance.owner) : default;
+
+    private static void Postfix(Reaction __state, ref Task __result)
     {
-        if (__state.bonus > 0 && __result != null)
-            __result = AfterIncrease(__result, __instance.owner, __state);
+        if (__state.Bonus == 0 || __result == null) return;
+        if (!__result.IsCompleted) __result = AfterIncrease(__result, __state);
+        else if (__result.IsCompletedSuccessfully) __state.Apply();
     }
 
-    private static async Task AfterIncrease(Task reaction, NeuralNPC npc, (Player player, int epoch, int before, int bonus) state)
+    private static async Task AfterIncrease(Task reaction, Reaction state)
     {
         await reaction;
-        if (!npc || state.epoch != SkillsApi.Epoch || !SkillsApi.Current(state.player) || npc.relationshipLevel <= state.before) return;
-        int cap = npc.GetRelationshipLevelCap();
-        if (npc.relationshipLevel >= cap) return;
-        npc.relationshipLevel = Math.Min(npc.relationshipLevel + state.bonus, cap);
-        if (RelationshipBar.Instance && NeuralNPC.currentActiveDialogNeuralNPC == npc)
-            RelationshipBar.Instance.SetValue(npc.relationshipLevel, cap);
+        state.Apply();
     }
 }

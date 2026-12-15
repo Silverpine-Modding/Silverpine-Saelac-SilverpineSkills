@@ -8,7 +8,7 @@ using Silverpine.ModdingTools;
 
 namespace SilverpineSkills;
 
-[BepInPlugin(Id, "Silverpine Skills", "0.3.0")]
+[BepInPlugin(Id, "Silverpine Skills", "0.3.1")]
 [BepInDependency("Saelac.Silverpine.ModdingTools", "1.13.0")]
 [BepInDependency(Guild, BepInDependency.DependencyFlags.SoftDependency)]
 [BepInDependency(Crafting, BepInDependency.DependencyFlags.SoftDependency)]
@@ -32,9 +32,11 @@ public sealed class Plugin : BaseUnityPlugin
         });
         InventoryModTools.RegisterSession(Id, "Player Skills", SkillWindow.Open, order: 145);
         var harmony = new Harmony(Id);
-        harmony.CreateClassProcessor(typeof(FieldWork)).Patch();
-        harmony.CreateClassProcessor(typeof(SocialSkills)).Patch();
-        harmony.CreateClassProcessor(typeof(SocialReaction)).Patch();
+        foreach (var hooks in new[] { typeof(FieldWork), typeof(SocialSkills), typeof(SocialReaction) })
+        {
+            try { harmony.CreateClassProcessor(hooks).Patch(); }
+            catch (Exception ex) { Log.LogError($"Could not install {hooks.Name} hooks: {ex}"); }
+        }
         Connect(Guild, new Version(1,7,0), GuildSkills.Install);
         Connect(Party, new Version(0,2,6), PartySkills.Install);
         Connect(Growables, new Version(1,9,0), GardeningSkills.Install);

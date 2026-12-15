@@ -24,12 +24,16 @@ internal sealed class SkillTree
     internal readonly string Id, Name, Training, Source;
     internal readonly IReadOnlyList<Perk> Perks;
     internal readonly Dictionary<string, Perk> ByPerkId;
+    internal readonly string[] Requirements;
     private SkillTree(string key, string name, string training, string source, params Perk[] perks)
     {
         Id = Plugin.Id + "." + key;
         Name = name; Training = training; Source = source;
         Perks = Array.AsReadOnly(perks);
         ByPerkId = perks.ToDictionary(p => p.Id, StringComparer.Ordinal);
+        Requirements = perks.Select(perk => $"Level {perk.RequiredLevel}" +
+            (perk.Prerequisites.Count == 0 ? "" : "   ·   Requires " +
+                string.Join(" + ", perk.Prerequisites.Select(id => ByPerkId[id].Name)))).ToArray();
     }
 
     internal static readonly SkillTree Mining = Field("mining", "Mining", "Mine an ore vein or quarry rock.", "Efficient prospector",

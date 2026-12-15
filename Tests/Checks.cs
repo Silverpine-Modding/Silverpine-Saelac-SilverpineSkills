@@ -8,6 +8,8 @@ using BepInEx;
 using HarmonyLib;
 using Silverpine.ModdingTools;
 using UnityEngine;
+using UnityEngine.Profiling;
+using UnityEngine.Scripting;
 
 namespace SilverpineSkills.Checks;
 
@@ -61,6 +63,8 @@ public sealed class Checks : BaseUnityPlugin
             if (enabled.Contains("CompanionParty")) IntegrationChecks.Party(player);
             if (enabled.Contains("CustomGrowables")) IntegrationChecks.Gardening(player);
             if (enabled.Contains("CustomCraftingRecipes")) IntegrationChecks.Craft(player);
+            if (enabled.Length == 4) TestAllPaths(player);
+            if (enabled.Length == 0) TestSaveProtection(player);
             passed.Add("PASS");
         }
         catch (Exception ex) { passed.Add(ex.ToString()); }
@@ -110,6 +114,21 @@ public sealed class Checks : BaseUnityPlugin
         while (SkillsApi.GetExperience(player, wood) == 25 && Time.realtimeSinceStartup < end) yield return null;
         Check(SkillsApi.GetExperience(player, wood) == 35 && axe.GetItemComponent<ItemComponent_Durability>().Durability < 50,
             "native axe action completes, consumes durability and grants Woodcutting XP");
+        if (Environment.GetCommandLineArgs().Contains("-skills-salt"))
+        {
+            var salt = AccessTools.TypeByName("SaltExtraDebug.Plugin");
+            var toggle = (BepInEx.Configuration.ConfigEntry<bool>)AccessTools.Field(salt, "FreeBuildEnabled").GetValue(null);
+            toggle.Value = true;
+            try
+            {
+                var next = UnityEngine.Object.FindObjectsOfType<Tree>().First(t => t && t != tree);
+                next.OnInteract(player.gameObject);
+                Check(SkillsApi.GetExperience(player, wood) == 45 &&
+                    !player.statusEffectsTarget.HasStatusEffectOfType<StatusEffect_Interacting>(),
+                    "Free Build still dispatches instant completion and Woodcutting credits it once");
+            }
+            finally { toggle.Value = false; }
+        }
         Check(InventoryModTools.TryOpen(Plugin.Id), "inventory opens Player Skills");
         yield return null;
         yield return null;
@@ -119,9 +138,22 @@ public sealed class Checks : BaseUnityPlugin
         buttons.First(b => b.name == "Woodcutting").onClick.Invoke();
         var spend = buttons.Single(b => b.name == "Perk action");
         void Inspect(string node) => buttons.Single(b => b.name == node).onClick.Invoke();
+        if (Environment.GetEnvironmentVariable("SKILLS_BENCHMARK") == "1")
+        {
+            var left = buttons.Single(b => b.name == "efficient");
+            var right = buttons.Single(b => b.name == "second-wind");
+            Measure("inspect", i => (i % 2 == 0 ? left : right).onClick.Invoke());
+            Measure("background XP", _ => SkillsApi.AwardExperience(player, Mining, 1));
+        }
         Inspect("second-wind");
         Check(!spend.interactable, "unearned points cannot be spent from the tree");
-        SkillsApi.AwardExperience(player, wood, 215);
+        SkillsApi.AwardExperience(player, wood, 5);
+        Check(window.GetComponentsInChildren<TMPro.TextMeshProUGUI>().Any(t => t.text.StartsWith(
+            (SkillsApi.GetExperience(player, wood) - 25) + " / 50 XP to level 3")), "XP meter updates between levels");
+        SkillsApi.AwardExperience(player, Prefix + "construction", 25);
+        Check(buttons.Single(b => b.name == "Construction").GetComponentInChildren<TMPro.TextMeshProUGUI>().text.Contains("Lv. 2") &&
+            buttons.Any(b => b.name == "second-wind"), "background level changes update the sidebar without switching paths");
+        SkillsApi.AwardExperience(player, wood, 250 - SkillsApi.GetExperience(player, wood));
         Check(spend.interactable && SkillsApi.GetPerkRank(player, wood, "second-wind") == 0, "inspecting a node previews it before spending");
         spend.onClick.Invoke();
         Check(SkillsApi.GetLearnedPerks(player, wood).Count == 2 && SkillsApi.GetPerkRank(player, wood, "efficient") == 2, "both branches active after learning through the menu");
@@ -149,11 +181,33 @@ public sealed class Checks : BaseUnityPlugin
         string socialPreview = Environment.GetEnvironmentVariable("SKILLS_SOCIAL_PREVIEW");
         if (!string.IsNullOrEmpty(socialPreview)) CaptureTree(window.GetComponentInParent<Canvas>(), socialPreview);
         buttons.First(b => b.name == "Close").onClick.Invoke();
+        spend.onClick.Invoke();
+        Check(SkillsApi.GetAvailablePoints(player, social) == 1, "a closed menu cannot spend another point before destruction");
         yield return null;
         Check(!window && InventoryModTools.ActiveToolId == null, "closing Player Skills releases the inventory");
         PauseMenuManager.Instance.Close();
         SocialChecks.Reactions();
         IntegrationChecks.PartyScene(player);
+    }
+
+    private static void Measure(string label, Action<int> repeat)
+    {
+        const int iterations = 500;
+        for (int i = 0; i < 20; i++) repeat(i);
+        var timer = new System.Diagnostics.Stopwatch();
+        var mode = GarbageCollector.GCMode;
+        GC.Collect();
+        try
+        {
+            GarbageCollector.GCMode = GarbageCollector.Mode.Disabled;
+            long before = Profiler.GetMonoUsedSizeLong();
+            timer.Start();
+            for (int i = 0; i < iterations; i++) repeat(i);
+            timer.Stop();
+            long growth = Profiler.GetMonoUsedSizeLong() - before;
+            passed.Add($"BENCH {label}: {growth} bytes heap growth, {timer.Elapsed.TotalMilliseconds:F2} ms for {iterations} actions");
+        }
+        finally { GarbageCollector.GCMode = mode; }
     }
 
     private static void TestFieldAndSave(Player player)
@@ -166,9 +220,14 @@ public sealed class Checks : BaseUnityPlugin
             prefix: new HarmonyMethod(typeof(Checks), nameof(CaptureWork)));
         var source = Inactive("Test vein").AddComponent<ResourceNode>();
         source.resourceNodeType = ResourceNodeType.Ore;
-        var wrap = AccessTools.Method(typeof(Plugin).Assembly.GetType("SilverpineSkills.FieldWork"), "Start");
+        var prepare = AccessTools.Method(typeof(Plugin).Assembly.GetType("SilverpineSkills.FieldWork"), "PrepareWork");
         int completed = 0, cancelled = 0;
-        void Schedule(MonoBehaviour work) => wrap.Invoke(null, new object[] { player, (Action)(() => completed++), 40, (Action)(() => cancelled++), null, work });
+        void Schedule(MonoBehaviour work, int turns = 40)
+        {
+            object[] args = { player, work, (Action)(() => completed++), turns };
+            prepare.Invoke(null, args);
+            player.StartLongInteraction((Action)args[2], (int)args[3], () => cancelled++);
+        }
         Schedule(source);
         failure();
         Check(cancelled == 1 && SkillsApi.GetExperience(player, Mining) == 0, "cancelled action has no XP");
@@ -198,6 +257,29 @@ public sealed class Checks : BaseUnityPlugin
             SkillsApi.LearnPerk(player, Mining, "mastery"), "mastery requires both advanced perks");
         player.energy.Value = 10; Schedule(source); success();
         Check(workTurns == 18 && player.energy.Value == 18 && SkillsApi.GetAvailablePoints(player, Mining) == 0, "mastery and earlier perks stack at level ten");
+        var quarry = Inactive("Quarry").AddComponent<QuarryResourceNode>();
+        Schedule(quarry);
+        success(); success();
+        Check(workTurns == 24 && player.energy.Value == 30, "quarry recovery and efficiency apply once without the ore technique");
+        var resourceType = AccessTools.Field(typeof(QuarryResourceNode), "resourceType");
+        resourceType.SetValue(quarry, Enum.Parse(resourceType.FieldType, "Plank"));
+        Schedule(quarry); success();
+        Check(workTurns == 40 && SkillsApi.GetExperience(player, Prefix + "woodcutting") == 20, "sawing uses Woodcutting instead of Mining");
+        source.resourceNodeType = ResourceNodeType.Herb;
+        Schedule(source); success();
+        Check(workTurns == 40 && player.energy.Value == 30 && SkillsApi.GetExperience(player, Prefix + "gardening") == 0,
+            "a native herb gets no Mining effects or premature Gardening credit");
+        source.resourceNodeType = ResourceNodeType.Ore;
+        const string building = Prefix + "construction";
+        SkillsApi.AwardExperience(player, building, 1125);
+        foreach (var perk in SkillsApi.GetPerks(building)) SkillsApi.LearnPerk(player, building, perk.Id);
+        var site = Inactive("Site").AddComponent<ConstructionSite>();
+        Schedule(site, 19);
+        Check(workTurns == 11, "Framing square excludes work under 20 turns");
+        Schedule(site, 20); success();
+        Check(workTurns == 9 && player.energy.Value == 42, "Framing square starts at 20 turns and Sure footing restores energy");
+        Schedule(site, 1);
+        Check(workTurns == 1, "work time cannot fall to zero");
         string slot = Path.Combine(Paths.GameRootPath, "TestData", "slot-a");
         File.WriteAllText(slot, "skills check");
         AccessTools.Method(typeof(ModSaveData), "AfterSave").Invoke(null, new object[] { slot });
@@ -216,22 +298,89 @@ public sealed class Checks : BaseUnityPlugin
         finally { SerializationManager.loadingSave = false; }
     }
 
-    private static void TestOldSave(Player player, string slot)
+    private static void TestAllPaths(Player player)
     {
-        using (var writer = new BinaryWriter(File.Create(ModSaveData.CompanionPath(slot))))
-        using (var sha = SHA256.Create())
+        ModSaveData.ResetForNewGame();
+        foreach (string id in SkillsApi.SkillIds)
         {
-            writer.Write("ModdingTools.SaveData.1"); writer.Write(sha.ComputeHash(File.ReadAllBytes(slot)));
-            writer.Write(1); writer.Write(Plugin.Id); writer.Write(Plugin.Id); writer.Write(1);
-            writer.Write("{\"silverpine.skills.mining\":{\"Xp\":250,\"Perk\":\"second-wind\"},\"silverpine.skills.woodcutting\":{\"Xp\":150,\"Perk\":null}}");
+            var perks = SkillsApi.GetPerks(id);
+            Check(perks.Count == 5 && perks[0].Prerequisites.Count == 0 && perks[1].Prerequisites.Count == 0 &&
+                perks[2].Prerequisites.SequenceEqual(new[] { perks[0].Id }) &&
+                perks[3].Prerequisites.SequenceEqual(new[] { perks[1].Id }) &&
+                perks[4].Prerequisites.SequenceEqual(new[] { perks[2].Id, perks[3].Id }), id + " matches the menu branches");
+            SkillsApi.AwardExperience(player, id, 1125);
+            Check(SkillsApi.GetAvailablePoints(player, id) == 5 && perks.All(p => SkillsApi.LearnPerk(player, id, p.Id)) &&
+                SkillsApi.GetAvailablePoints(player, id) == 0, id + " can learn the full tree");
         }
+        string slot = Path.Combine(Paths.GameRootPath, "TestData", "all-skills");
+        File.WriteAllText(slot, "all skills");
+        AccessTools.Method(typeof(ModSaveData), "AfterSave").Invoke(null, new object[] { slot });
         AccessTools.Method(typeof(ModSaveData), "BeforeLoad").Invoke(null, new object[] { slot });
         AccessTools.Method(typeof(ModSaveData), "AfterLoad").Invoke(null, null);
+        foreach (string id in SkillsApi.SkillIds)
+        {
+            var perks = SkillsApi.GetPerks(id);
+            Check(SkillsApi.GetExperience(player, id) == 1125 &&
+                perks.All(p => SkillsApi.GetPerkRank(player, id, p.Id) == (p.RequiredLevel == 2 ? 3 : 1)),
+                id + " restores all perk ranks");
+            Check(!SkillsApi.RefundPerk(player, id, perks[3].Id) && perks.Reverse().All(p => SkillsApi.RefundPerk(player, id, p.Id)) &&
+                SkillsApi.GetAvailablePoints(player, id) == 5, id + " refunds leaves first and restores the point budget");
+        }
+    }
+
+    private static void TestOldSave(Player player, string slot)
+    {
+        WriteSkills(slot, 1, "{\"silverpine.skills.mining\":{\"Xp\":250,\"Perk\":\"second-wind\"},\"silverpine.skills.woodcutting\":{\"Xp\":150,\"Perk\":null}}");
         Check(SkillsApi.GetPerkRank(player, Mining, "second-wind") == 2 && SkillsApi.GetExperience(player, Mining) == 250 &&
             SkillsApi.GetAvailablePoints(player, Mining) == 2, "0.1.0 chosen perk keeps its rank and leaves two points at level five");
         Check(SkillsApi.GetLearnedPerks(player, Prefix + "woodcutting").Count == 0 &&
             SkillsApi.GetAvailablePoints(player, Prefix + "woodcutting") == 2, "unspent legacy level awards the full point budget");
         Check(SkillsApi.RefundPerk(player, Mining, "second-wind") && SkillsApi.GetAvailablePoints(player, Mining) == 3, "migrated perks can be refunded");
+    }
+
+    private static void TestSaveProtection(Player player)
+    {
+        string slot = Path.Combine(Paths.GameRootPath, "TestData", "optional-skills");
+        File.WriteAllText(slot, "saved skills");
+        const string gardening = Prefix + "gardening";
+        WriteSkills(slot, 2, "{\"silverpine.skills.gardening\":{\"Xp\":250,\"Learned\":[\"abundance\"]}}");
+        Check(SkillsApi.GetPerkRank(player, gardening, "abundance") == 2 &&
+            !SkillsApi.RefundPerk(player, gardening, "abundance") && !SkillsApi.LearnPerk(player, gardening, "selective"),
+            "saved perks stay readable and locked while their provider is absent");
+        AccessTools.Method(typeof(ModSaveData), "AfterSave").Invoke(null, new object[] { slot });
+        AccessTools.Method(typeof(ModSaveData), "BeforeLoad").Invoke(null, new object[] { slot });
+        AccessTools.Method(typeof(ModSaveData), "AfterLoad").Invoke(null, null);
+        Check(SkillsApi.GetExperience(player, gardening) == 250 && SkillsApi.GetSelectedPerk(player, gardening) == "abundance",
+            "progress survives a save cycle without the optional mod");
+        foreach (string invalid in new[] { "{\"Learned\":[]}", "{\"Xp\":250,\"Learned\":[\"technique\"]}", "{\"Xp\":250,\"Learned\":[\"efficient\",\"efficient\"]}" })
+        {
+            string payload = "{\"silverpine.skills.mining\":" + invalid + "}";
+            WriteSkills(slot, 2, payload);
+            Check(ModSaveData.Warnings.Any(w => w.Contains(Plugin.Id)), "malformed progression reports a save warning");
+            Check(!SkillsApi.AwardExperience(player, Mining, 25) && SkillsApi.GetExperience(player, Mining) == 0,
+                "rejected data cannot accumulate temporary XP");
+            AccessTools.Method(typeof(ModSaveData), "AfterSave").Invoke(null, new object[] { slot });
+            using var reader = new BinaryReader(File.OpenRead(ModSaveData.CompanionPath(slot)));
+            reader.ReadString(); reader.ReadBytes(32); reader.ReadInt32();
+            reader.ReadString(); reader.ReadString(); reader.ReadInt32();
+            Check(reader.ReadString() == payload, "framework preserves rejected progression instead of saving a reset");
+        }
+        WriteSkills(slot, 2, "{\"silverpine.skills.mining\":{\"Xp\":15,\"Learned\":[]}}");
+        Check(SkillsApi.AwardExperience(player, Mining, 10) && SkillsApi.GetExperience(player, Mining) == 25,
+            "loading a healthy save resumes progression");
+    }
+
+    private static void WriteSkills(string slot, int version, string payload)
+    {
+        using (var writer = new BinaryWriter(File.Create(ModSaveData.CompanionPath(slot))))
+        using (var sha = SHA256.Create())
+        {
+            writer.Write("ModdingTools.SaveData.1"); writer.Write(sha.ComputeHash(File.ReadAllBytes(slot)));
+            writer.Write(1); writer.Write(Plugin.Id); writer.Write(Plugin.Id); writer.Write(version);
+            writer.Write(payload);
+        }
+        AccessTools.Method(typeof(ModSaveData), "BeforeLoad").Invoke(null, new object[] { slot });
+        AccessTools.Method(typeof(ModSaveData), "AfterLoad").Invoke(null, null);
     }
 
     private static void CaptureTree(Canvas canvas, string path)

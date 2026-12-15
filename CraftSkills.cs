@@ -14,7 +14,7 @@ internal static class CraftSkills
         {
             foreach (var tree in SkillTree.All)
                 if (tree.Source == Plugin.Crafting || Plugin.Available(tree))
-                    handles.Add(CraftingApi.RegisterSkill(tree.Id, tree.Name, player => SkillsApi.GetLevel(player, tree.Id)));
+                    handles.Add(CraftingApi.RegisterSkill(tree.Id, tree.Name, player => SkillsApi.Progress(player, tree).Level));
             handles.Add(CraftingApi.Register(Plugin.Id, Modify, Completed));
         }
         catch
@@ -38,11 +38,11 @@ internal static class CraftSkills
     {
         var tree = Tree(craft.Station);
         if (tree == null) return default;
-        int Rank(string id) => SkillsApi.GetPerkRank(craft.Player, tree.Id, id);
-        int finishing = Rank("finishing");
-        int value = 10 * (Rank("artisan") + (craft.SupportsQuality ? 0 : finishing));
-        int extra = Rank("masterwork");
-        int batch = Rank("batch");
+        var progress = SkillsApi.Progress(craft.Player, tree);
+        int finishing = progress.Rank("finishing");
+        int value = 10 * (progress.Rank("artisan") + (craft.SupportsQuality ? 0 : finishing));
+        int extra = progress.Rank("masterwork");
+        int batch = progress.Rank("batch");
         if (batch > 0 && UnityEngine.Random.value < .1f * batch) extra++;
         return new CraftBonus(extraItems: extra, qualitySteps: craft.SupportsQuality ? finishing : 0, valuePercent: value);
     }
